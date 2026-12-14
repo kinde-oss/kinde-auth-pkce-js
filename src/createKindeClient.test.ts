@@ -103,6 +103,7 @@ const setWindowLocation = (search = '', hostname = 'localhost') => {
     pathname: '/',
     protocol: 'http:',
     host,
+    origin: `http://${host}`,
     toString() {
       return this.href;
     }
@@ -1765,6 +1766,47 @@ describe('step-up authentication', () => {
     getInsecureStorage()?.setSessionItem(StorageKeys.state, state);
   };
 
+  const attachOpener = (origin = window.location.origin) => {
+    const postMessage = jest.fn();
+    const close = jest.fn();
+    Object.assign(window, {
+      close,
+      opener: {
+        closed: false,
+        location: {origin},
+        postMessage
+      }
+    });
+    return {postMessage, close};
+  };
+
+  const captureParentHandler = async (onError: jest.Mock) => {
+    const client = await createKindeClient({
+      domain: 'https://popup-parent.kinde.com',
+      redirect_uri: 'http://localhost:3000/',
+      on_error_callback: onError
+    });
+    let handleResult: (params: URLSearchParams) => Promise<void> = async () => {
+      throw new Error('navigateToKinde was not called');
+    };
+    mockNavigateToKinde.mockImplementationOnce(
+      (opts: {handleResult: (params: URLSearchParams) => Promise<void>}) => {
+        handleResult = opts.handleResult;
+      }
+    );
+    await client.login();
+    return handleResult;
+  };
+
+  const seedAppState = (state: string, appState: Record<string, unknown>) => {
+    const ss = global.sessionStorage as unknown as StorageMock;
+    ss.getItem.mockImplementation((key: string) =>
+      key === `${SESSION_PREFIX}-app-state-${state}`
+        ? JSON.stringify(appState)
+        : null
+    );
+  };
+
   it('sends acr_values and max_age on login and register', async () => {
     const client = await createClient();
 
@@ -2096,5 +2138,197 @@ describe('step-up authentication', () => {
     global.fetch = discovery(false);
     const unsupported = await createClient('https://discovery-no.kinde.com');
     await expect(unsupported.isStepUpSupported()).resolves.toBe(false);
+  });
+
+  it.each([
+    ['unmet_authentication_requirements', 'Add a passkey to continue'],
+    ['login_required', 'Login required']
+  ])(
+    'forwards %s from the popup to the opener and leaves the popup callback idle',
+    async (error, errorDescription) => {
+      const state = 'popup-oauth-state';
+      setWindowLocation(
+        `?error=${error}&error_description=${encodeURIComponent(errorDescription)}&state=${state}`
+      );
+      const {postMessage, close} = attachOpener();
+      const onError = jest.fn();
+
+      await createKindeClient({
+        domain: 'https://example.kinde.com',
+        redirect_uri: 'http://localhost:3000/',
+        on_error_callback: onError
+      });
+
+      expect(postMessage).toHaveBeenCalledTimes(1);
+      expect(postMessage).toHaveBeenCalledWith(
+        {
+          type: 'KINDE_AUTH_RESULT',
+          result: {
+            error,
+            error_description: errorDescription,
+            state
+          }
+        },
+        'http://localhost:3000'
+      );
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(onError).not.toHaveBeenCalled();
+      expect(mockExchangeAuthCode).not.toHaveBeenCalled();
+      expect(mockNavigateToKinde).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not post a callback error to an opener on another origin', async () => {
+    const state = 'cross-origin-state';
+    setWindowLocation(
+      `?error=unmet_authentication_requirements&error_description=Add%20a%20passkey&state=${state}`
+    );
+    seedOauthState(state);
+    const {postMessage, close} = attachOpener('https://other.example');
+    const onError = jest.fn();
+
+    await createKindeClient({
+      domain: 'https://example.kinde.com',
+      redirect_uri: 'http://localhost:3000/',
+      on_error_callback: onError
+    });
+
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error: 'unmet_authentication_requirements',
+        oauthError: expect.any(UnmetAuthenticationRequirementsError)
+      })
+    );
+  });
+
+  it('forwards access_denied from the popup without handling it there', async () => {
+    setWindowLocation('?error=access_denied&state=denied-state');
+    const {postMessage, close} = attachOpener();
+    const onError = jest.fn();
+
+    await createKindeClient({
+      domain: 'https://example.kinde.com',
+      redirect_uri: 'http://localhost:3000/',
+      on_error_callback: onError
+    });
+
+    expect(postMessage).toHaveBeenCalledWith(
+      {
+        type: 'KINDE_AUTH_RESULT',
+        result: {
+          error: 'access_denied',
+          state: 'denied-state'
+        }
+      },
+      'http://localhost:3000'
+    );
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+    expect(mockExchangeAuthCode).not.toHaveBeenCalled();
+  });
+
+  it('reports unmet_authentication_requirements on the opener without exchanging a code', async () => {
+    const onError = jest.fn();
+    const handleResult = await captureParentHandler(onError);
+    const state = 'parent-oauth-state';
+    const appState = {returnTo: '/payouts'};
+    seedOauthState(state);
+    seedAppState(state, appState);
+
+    await handleResult(
+      new URLSearchParams(
+        `error=unmet_authentication_requirements&error_description=${encodeURIComponent('Add a passkey to continue')}&state=${state}`
+      )
+    );
+
+    expect(mockExchangeAuthCode).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error: 'unmet_authentication_requirements',
+        errorDescription: 'Add a passkey to continue',
+        state,
+        appState,
+        oauthError: expect.any(UnmetAuthenticationRequirementsError)
+      })
+    );
+  });
+
+  it('reports login_required on the opener without exchanging a code', async () => {
+    const onError = jest.fn();
+    const handleResult = await captureParentHandler(onError);
+    const state = 'parent-login-required';
+    seedOauthState(state);
+
+    await handleResult(
+      new URLSearchParams(
+        `error=login_required&error_description=${encodeURIComponent('Login required')}&state=${state}`
+      )
+    );
+
+    expect(mockExchangeAuthCode).not.toHaveBeenCalled();
+    const props = onError.mock.calls[0][0];
+    expect(props.error).toBe('login_required');
+    expect(props.errorDescription).toBe('Login required');
+    expect(props.state).toBe(state);
+    expect(props.oauthError).toBeInstanceOf(LoginRequiredError);
+  });
+
+  it('reports a state mismatch from the opener as ERR_STATE', async () => {
+    const onError = jest.fn();
+    const handleResult = await captureParentHandler(onError);
+    seedOauthState('stored-state');
+
+    await handleResult(
+      new URLSearchParams(
+        'error=unmet_authentication_requirements&error_description=nope&state=from-callback'
+      )
+    );
+
+    expect(mockExchangeAuthCode).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][0].error).toBe('ERR_STATE');
+    expect(onError.mock.calls[0][0].oauthError).toBeUndefined();
+  });
+
+  it('reports access_denied on the opener without exchanging a code', async () => {
+    const onError = jest.fn();
+    const handleResult = await captureParentHandler(onError);
+    const state = 'denied-parent-state';
+    const appState = {returnTo: '/settings'};
+    seedAppState(state, appState);
+
+    await handleResult(
+      new URLSearchParams(`error=access_denied&state=${state}`)
+    );
+
+    expect(mockExchangeAuthCode).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error: 'ERR_CHECK_AUTH',
+        errorDescription: 'access_denied',
+        state: '',
+        appState
+      })
+    );
+  });
+
+  it('still exchanges a code delivered to the opener', async () => {
+    const onError = jest.fn();
+    const handleResult = await captureParentHandler(onError);
+    const state = b64url({kinde: {event: 'login'}});
+    mockExchangeAuthCode.mockResolvedValueOnce({
+      success: true,
+      [StorageKeys.accessToken]: 'new-access',
+      [StorageKeys.idToken]: makeJwt({sub: 'user_1'}),
+      [StorageKeys.refreshToken]: 'new-refresh'
+    });
+
+    await handleResult(new URLSearchParams(`code=the-code&state=${state}`));
+
+    expect(mockExchangeAuthCode).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
   });
 });

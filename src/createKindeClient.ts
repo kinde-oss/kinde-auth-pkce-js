@@ -124,6 +124,19 @@ const isSameOriginOpener = (): boolean => {
   }
 };
 
+const postAuthResultToOpener = (): void => {
+  if (!isSameOriginOpener()) return;
+  const searchParams = new URLSearchParams(window.location.search);
+  window.opener.postMessage(
+    {
+      type: 'KINDE_AUTH_RESULT',
+      result: Object.fromEntries(searchParams.entries())
+    },
+    window.location.origin
+  );
+  window.close();
+};
+
 let activeClientTeardown: (() => void) | null = null;
 
 const createKindeClient = async (
@@ -843,6 +856,43 @@ const createKindeClient = async (
     }
   };
 
+  const reportCallbackAuthenticationError = async (
+    searchParams: URLSearchParams,
+    resolvedAppState?: Record<string, unknown>
+  ): Promise<boolean> => {
+    const callbackError = await readCallbackAuthenticationError(searchParams);
+    if (callbackError.outcome === 'error') {
+      const oauthError = callbackError.error;
+      on_error_callback?.({
+        error: oauthError.error,
+        errorDescription: oauthError.errorDescription,
+        state: oauthError.state,
+        appState: resolvedAppState ?? readStoredAppState(oauthError.state),
+        oauthError
+      });
+      return true;
+    }
+    if (callbackError.outcome === 'reject') {
+      on_error_callback?.({
+        error: 'ERR_STATE',
+        errorDescription: callbackError.message,
+        state: searchParams.get('state') || '',
+        appState: resolvedAppState ?? {}
+      });
+      return true;
+    }
+    if (searchParams.has('error')) {
+      on_error_callback?.({
+        error: 'ERR_CHECK_AUTH',
+        errorDescription: String(searchParams.get('error')),
+        state: '',
+        appState: resolvedAppState ?? {}
+      });
+      return true;
+    }
+    return false;
+  };
+
   const processAuthResult = async (searchParams: URLSearchParams) => {
     const oauthStateParam = searchParams.get('state') || '';
     let storedAppState: Record<string, unknown> = {};
@@ -857,6 +907,10 @@ const createKindeClient = async (
         storedAppState = {};
       }
       sessionStorage.removeItem(key);
+    }
+
+    if (await reportCallbackAuthenticationError(searchParams, storedAppState)) {
+      return;
     }
 
     const decoded = base64UrlDecode(oauthStateParam);
@@ -1191,34 +1245,13 @@ const createKindeClient = async (
           return;
         }
 
-        const callbackError = await readCallbackAuthenticationError(params);
-        if (callbackError.outcome === 'error') {
-          const oauthError = callbackError.error;
-          on_error_callback?.({
-            error: oauthError.error,
-            errorDescription: oauthError.errorDescription,
-            state: oauthError.state,
-            appState: readStoredAppState(oauthError.state),
-            oauthError
-          });
-          return;
-        }
-        if (callbackError.outcome === 'reject') {
-          on_error_callback?.({
-            error: 'ERR_STATE',
-            errorDescription: callbackError.message,
-            state: params.get('state') || '',
-            appState: {}
-          });
+        // The opener holds the OAuth state and the app callback. Validate there.
+        if (isSameOriginOpener() && isKindeRedirect(params)) {
+          postAuthResultToOpener();
           return;
         }
 
-        on_error_callback?.({
-          error: 'ERR_CHECK_AUTH',
-          errorDescription: String(errorCode),
-          state: '',
-          appState: {}
-        });
+        await reportCallbackAuthenticationError(params);
         return;
       }
 
@@ -1232,15 +1265,7 @@ const createKindeClient = async (
       }
       if (kindeShouldHandle) {
         if (isSameOriginOpener()) {
-          const searchParams = new URLSearchParams(window.location.search);
-          window.opener.postMessage(
-            {
-              type: 'KINDE_AUTH_RESULT',
-              result: Object.fromEntries(searchParams.entries())
-            },
-            window.location.origin
-          );
-          window.close();
+          postAuthResultToOpener();
           return;
         }
         await processAuthResult(new URLSearchParams(window.location.search));
