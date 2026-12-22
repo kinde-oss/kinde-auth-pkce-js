@@ -4,8 +4,8 @@
     "commitMessage": "chore: release v${version}"
   },
   "hooks": {
-    "before:init": ["git pull", "npm run lint", "npm run test"],
-    "after:bump": "npx auto-changelog -p && npm run build"
+    "before:init": ["git pull", "pnpm lint", "pnpm test"],
+    "after:bump": "pnpm dlx auto-changelog -p && pnpm build"
   },
   "github": {
     "release": true

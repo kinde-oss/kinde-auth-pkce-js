@@ -30,13 +30,13 @@
   "scripts": {
     "rollup": "rollup --config rollup.config.ts --configPlugin \"@rollup/plugin-typescript={tsconfig:'./tsconfig.rollup.json'}\"",
     "rollup:types": "rollup --config rollup.types.config.ts --configPlugin \"@rollup/plugin-typescript={tsconfig:'./tsconfig.rollup.json'}\"",
-    "build": "genversion --es6 src/utils/version.ts && npm run rollup && npm run rollup:types",
+    "build": "genversion --es6 src/utils/version.ts && pnpm rollup && pnpm rollup:types",
     "test": "jest",
-    "watch": "npm run rollup -- --watch",
+    "watch": "pnpm rollup --watch",
     "prepare": "husky install",
     "release": "release-it",
     "lint": "eslint .",
-    "lint:fix": "npm run lint -- --fix",
+    "lint:fix": "pnpm lint --fix",
     "prettier": "prettier -c .",
     "prettier:write": "prettier -w .",
     "dev:prepare": "git clone https://github.com/kinde-starter-kits/javascript-starter-kit playground && npm link && cd playground && mv .env.example .env && npm uninstall @kinde-oss/kinde-auth-pkce-js && rm -rf .git && npm link @kinde-oss/kinde-auth-pkce-js",
@@ -101,6 +101,7 @@
     ]
   },
   "private": false,
+  "packageManager": "pnpm@12.11.2",
   "dependencies": {
     "@kinde/js-utils": "^0.32.0",
     "jwt-decode": "^4.0.0"
