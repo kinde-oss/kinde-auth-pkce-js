@@ -186,8 +186,8 @@ importers:
   .:
     dependencies:
       '@kinde/js-utils':
-        specifier: ^0.32.0
-        version: 0.32.2
+        specifier: ^0.33.0
+        version: 0.33.0
       jwt-decode:
         specifier: ^4.0.0
         version: 4.0.0
@@ -777,8 +777,8 @@ packages:
   '@keyv/serialize@1.1.1':
     resolution: {integrity: sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA==}
 
-  '@kinde/js-utils@0.32.2':
-    resolution: {integrity: sha512-mIOp4A2ixmGJZWWZVqGCsAemTZdC/b0YUdSEHsNz/Zc9/BSFw0AFXSuv/wjoqAW2WHmjjEUDYxd0RNN4UqNitA==}
+  '@kinde/js-utils@0.33.0':
+    resolution: {integrity: sha512-Jd1xEX9CjydOCx2SK5uE4KYc/WOy3/cM2E9wNxXdyBB6MgPgsb26fHg2ZcY8PKxNEdNhCNGe1YR/X0GMvbXC2A==}
 
   '@kinde/jwt-decoder@0.2.8':
     resolution: {integrity: sha512-mrfZO1U0o4Df5SqrVGdKTWFB6OyfB4WrbOVaOAzUN3ydeT/q5UoD4Ic5VfnHHAM35XjxhcNKaKI2Puu33G8WnA==}
@@ -3754,7 +3754,7 @@ snapshots:
 
   '@keyv/serialize@1.1.1': {}
 
-  '@kinde/js-utils@0.32.2':
+  '@kinde/js-utils@0.33.0':
     dependencies:
       '@kinde/jwt-decoder': 0.2.8
 
