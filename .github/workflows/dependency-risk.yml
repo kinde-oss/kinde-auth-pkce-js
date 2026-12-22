@@ -11,6 +11,6 @@ permissions:
 
 jobs:
   dependency-risk:
-    uses: kinde-oss/.github/.github/workflows/dependency-risk.yml@main
+    uses: kinde-oss/.github/.github/workflows/dependency-risk.yml@e0cc22c040de60132a11603cd03071201a6411ea # main
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
