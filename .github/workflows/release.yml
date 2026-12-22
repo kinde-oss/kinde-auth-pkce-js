@@ -6,8 +6,9 @@ jobs:
     steps:
       - name: Checkout source code
         uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
       - name: Install dependencies and build 🔧
-        run: npm ci
+        run: pnpm install --frozen-lockfile
       - name: Initialize Git user
         run: |
           git config --global user.email "engineering@kinde.com"
@@ -17,7 +18,7 @@ jobs:
         env:
           NPM_TOKEN: ${{secrets.npm_token}}
       - name: Run release
-        run: npm run release --ci
+        run: pnpm release --ci
         env:
           GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
           NPM_TOKEN: ${{secrets.npm_token}}
