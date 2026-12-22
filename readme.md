@@ -1,5 +1,8 @@
 # Kinde JavaScript
 
+[![Build and test](https://github.com/kinde-oss/kinde-auth-pkce-js/actions/workflows/build-test-ci.yml/badge.svg)](https://github.com/kinde-oss/kinde-auth-pkce-js/actions/workflows/build-test-ci.yml)
+[![codecov](https://codecov.io/gh/kinde-oss/kinde-auth-pkce-js/graph/badge.svg)](https://codecov.io/gh/kinde-oss/kinde-auth-pkce-js)
+
 The Kinde SDK for JavaScript.
 
 You can also use the JavaScript starter kit [here](https://github.com/kinde-starter-kits/javascript-starter-kit).

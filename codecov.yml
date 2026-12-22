@@ -1,0 +1,13 @@
+coverage:
+  status:
+    project:
+      default:
+        target: 90%
+        threshold: 0.5%
+    patch:
+      default:
+        target: 90%
+
+comment:
+  layout: 'header, diff, files'
+  require_changes: false
