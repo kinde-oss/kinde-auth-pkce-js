@@ -57,7 +57,8 @@ import {
   UserProfile,
   RefreshTokenResult,
   isCustomDomain,
-  base64UrlDecode
+  base64UrlDecode,
+  sanitizeUrl
 } from './kindeUtils';
 import {getRedirectUrl} from './utils/getRedirectUrl';
 import {hasCookie} from './utils/hasCookie/hasCookie';
@@ -118,6 +119,10 @@ const isSameOriginOpener = (): boolean => {
 };
 
 let activeClientTeardown: (() => void) | null = null;
+
+// js-utils gives a custom refresh handler 30 seconds. Give up first, so a
+// stalled request cannot store or broadcast tokens after js-utils has moved on.
+const HANDLER_TOKEN_REQUEST_TIMEOUT_MS = 25_000;
 
 const createKindeClient = async (
   options: KindeClientOptions
@@ -211,6 +216,9 @@ const createKindeClient = async (
   });
 
   let inFlightTabCoordination: Promise<RefreshTokenResult> | null = null;
+  // True while the in-flight coordination will call into js-utils, and so
+  // needs the js-utils token session lock to finish.
+  let inFlightNeedsTokenSession = false;
   // Blocks new refresh/checkAuth work once logout starts. In-flight work is
   // awaited in logout() so any cookie Set-Cookie lands before /logout clears it.
   let logoutInProgress = false;
@@ -235,13 +243,81 @@ const createKindeClient = async (
     }
   };
 
+  /**
+   * Token request for refreshes that js-utils starts itself: its refresh timer,
+   * or an app calling a js-utils helper such as `refreshToken`.
+   *
+   * js-utils holds its token session lock while it runs `onRefreshHandler`, and
+   * that lock is not reentrant, so the handler cannot call `refreshToken` again.
+   * This sends the same request js-utils sends when no handler is set; js-utils
+   * stores the result and re-arms its timer once the handler returns.
+   */
+  const requestTokensInsideTokenSession = async (
+    refreshType: RefreshType
+  ): Promise<RefreshTokenResult> => {
+    const isCookieRefresh = refreshType === RefreshType.cookie;
+    let refreshTokenValue = '';
+
+    if (!isCookieRefresh) {
+      const refreshTokenStorage =
+        isUseLocalStorage || !isCustomDomain(domain)
+          ? localStorageAdapter
+          : store;
+      refreshTokenValue = (await refreshTokenStorage.getSessionItem(
+        StorageKeys.refreshToken
+      )) as string;
+      if (!refreshTokenValue) {
+        return {success: false, error: 'No refresh token found'};
+      }
+    }
+
+    const includeCredentials =
+      isCookieRefresh || (isCustomDomain(domain) && !isUseLocalStorage);
+    const controller = new AbortController();
+    const timeout = setTimeout(
+      () => controller.abort(),
+      HANDLER_TOKEN_REQUEST_TIMEOUT_MS
+    );
+
+    try {
+      const response = await fetch(`${sanitizeUrl(domain)}/oauth2/token`, {
+        method: 'POST',
+        signal: controller.signal,
+        ...(includeCredentials && {credentials: 'include' as const}),
+        headers: {
+          'Content-type': 'application/x-www-form-urlencoded; charset=UTF-8'
+        },
+        body: new URLSearchParams({
+          ...(!isCookieRefresh && {refresh_token: refreshTokenValue}),
+          grant_type: 'refresh_token',
+          client_id
+        }).toString()
+      });
+      if (!response.ok) {
+        return {success: false, error: 'Failed to refresh token'};
+      }
+      const data = await response.json();
+      return {
+        success: true,
+        [StorageKeys.accessToken]: data.access_token,
+        [StorageKeys.idToken]: data.id_token,
+        [StorageKeys.refreshToken]: data.refresh_token
+      };
+    } catch (error) {
+      return {success: false, error: `Failed to refresh token: ${error}`};
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+
   const isSessionCurrent = (epochAtStart: number): boolean =>
     !destroyed && !logoutInProgress && epochAtStart === sessionEpoch;
 
   const runTabSyncCoordination = async (
     operation: () => Promise<RefreshTokenResult>,
     inProgressErrorMessage: string,
-    epochAtStart: number
+    epochAtStart: number,
+    insideTokenSession: boolean
   ): Promise<RefreshTokenResult> => {
     if (!isSessionCurrent(epochAtStart)) {
       return {
@@ -272,8 +348,11 @@ const createKindeClient = async (
       return lock.value;
     }
 
+    // Inside the js-utils token session, never wait for another tab: that tab
+    // may be queued behind the session lock this refresh is holding.
     const waitForPeerTokens =
-      !lock.ran || (lock.ran && lock.usedAmbiguousFallback);
+      !insideTokenSession &&
+      (!lock.ran || (lock.ran && lock.usedAmbiguousFallback));
 
     if (waitForPeerTokens) {
       // Another tab holds the lock, or LS lock outcome was ambiguous and refresh failed
@@ -309,7 +388,9 @@ const createKindeClient = async (
 
   const withTabSyncCoordination = (
     operation: () => Promise<RefreshTokenResult>,
-    inProgressErrorMessage: string
+    inProgressErrorMessage: string,
+    // Set when js-utils is the caller and already holds its token session lock.
+    insideTokenSession = false
   ): Promise<RefreshTokenResult> => {
     if (destroyed || logoutInProgress) {
       return Promise.resolve({
@@ -319,6 +400,14 @@ const createKindeClient = async (
     }
 
     if (inFlightTabCoordination) {
+      if (insideTokenSession && inFlightNeedsTokenSession) {
+        // The in-flight work is queued behind the session lock this caller
+        // holds. Waiting for it would stall both until js-utils times out.
+        return Promise.resolve({
+          success: false,
+          error: 'Token refresh in progress'
+        });
+      }
       return inFlightTabCoordination;
     }
 
@@ -326,7 +415,8 @@ const createKindeClient = async (
     const coordination = runTabSyncCoordination(
       operation,
       inProgressErrorMessage,
-      epochAtStart
+      epochAtStart,
+      insideTokenSession
     ).finally(() => {
       if (inFlightTabCoordination === coordination) {
         inFlightTabCoordination = null;
@@ -334,6 +424,7 @@ const createKindeClient = async (
     });
 
     inFlightTabCoordination = coordination;
+    inFlightNeedsTokenSession = !insideTokenSession;
     return coordination;
   };
 
@@ -345,8 +436,14 @@ const createKindeClient = async (
       'Token refresh in progress in another tab'
     );
 
+  // js-utils calls this from inside its token session lock, so it must not call
+  // back into `refreshToken`, `checkAuth` or `exchangeAuthCode`.
   const refreshHandler = (refreshType: RefreshType) =>
-    runRefreshWithTabSync(refreshType);
+    withTabSyncCoordination(
+      () => requestTokensInsideTokenSession(refreshType),
+      'Token refresh in progress in another tab',
+      true
+    );
   storageSettings.onRefreshHandler = refreshHandler;
 
   const runCheckAuthWithTabSync = () =>
