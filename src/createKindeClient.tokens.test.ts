@@ -23,6 +23,7 @@ import {
   StorageKeys
 } from './kindeUtils';
 import {store} from './state/store';
+import * as tabSyncModule from './state/tabSync';
 import {
   activeJwt,
   createDeferred,
@@ -162,8 +163,10 @@ describe('getAccessToken', () => {
 });
 
 describe('storageSettings.onRefreshHandler', () => {
-  it('routes js-utils refreshes through the client and unsets itself during the call', async () => {
-    setupBrowserEnv();
+  it('is unset while the client refreshes, so js-utils does not call back into the client', async () => {
+    const env = setupBrowserEnv();
+    env.localStorage.data[LOCAL_REFRESH_TOKEN_KEY] = 'refresh-token';
+    store.setSessionItem(StorageKeys.accessToken, expiredJwt());
     const fresh = activeJwt();
     let handlerDuringRefresh: unknown = 'not called';
     mockRefreshToken.mockImplementation(async () => {
@@ -171,42 +174,40 @@ describe('storageSettings.onRefreshHandler', () => {
       return refreshSuccess(fresh);
     });
 
-    await createClient({client_id: 'my-client'});
-    const handler = storageSettings.onRefreshHandler!;
+    const client = await createClient({client_id: 'my-client'});
+    const handler = storageSettings.onRefreshHandler;
+    expect(handler).toBeDefined();
 
-    await expect(handler(RefreshType.cookie)).resolves.toEqual(
-      refreshSuccess(fresh)
-    );
+    await expect(client.getAccessToken()).resolves.toBe(fresh);
+
     expect(mockRefreshToken).toHaveBeenCalledWith({
       domain,
       clientId: 'my-client',
-      refreshType: RefreshType.cookie
+      refreshType: RefreshType.refreshToken
     });
-    // Unset while refreshing so js-utils does not call back into the client.
     expect(handlerDuringRefresh).toBeUndefined();
     expect(storageSettings.onRefreshHandler).toBe(handler);
-    expect(store.getSessionItem(StorageKeys.accessToken)).toBe(fresh);
   });
 
   it('is removed by destroy() and not restored by a refresh that finishes afterwards', async () => {
-    setupBrowserEnv();
+    const env = setupBrowserEnv();
+    env.localStorage.data[LOCAL_REFRESH_TOKEN_KEY] = 'refresh-token';
+    const expired = expiredJwt();
+    store.setSessionItem(StorageKeys.accessToken, expired);
     const pendingRefresh = createDeferred<unknown>();
     mockRefreshToken.mockReturnValue(pendingRefresh.promise);
 
     const client = await createClient();
-    const handler = storageSettings.onRefreshHandler!;
-    const refreshing = handler(RefreshType.refreshToken);
+    const refreshing = client.getAccessToken();
     await nextTimerTick();
 
     client.destroy();
     pendingRefresh.resolve(refreshSuccess(activeJwt()));
 
-    await expect(refreshing).resolves.toEqual({
-      success: false,
-      error: 'Logout in progress'
-    });
+    await expect(refreshing).resolves.toBeUndefined();
     expect(storageSettings.onRefreshHandler).toBeUndefined();
-    expect(store.getSessionItem(StorageKeys.accessToken)).toBeNull();
+    // The late result is not applied.
+    expect(store.getSessionItem(StorageKeys.accessToken)).toBe(expired);
   });
 });
 
@@ -254,12 +255,22 @@ describe('getAccessToken across tabs', () => {
   });
 
   it('shares one wait between concurrent callers', async () => {
+    // Watch the client's tab-sync instance: tab sync resolves every pending
+    // waiter on a broadcast, so the results alone cannot show the wait is shared.
+    const createTabSync = tabSyncModule.createTabSync;
+    let waitForTokenBroadcast!: jest.SpyInstance;
+    jest.spyOn(tabSyncModule, 'createTabSync').mockImplementation((options) => {
+      const tabSync = createTabSync(options);
+      waitForTokenBroadcast = jest.spyOn(tabSync, 'waitForTokenBroadcast');
+      return tabSync;
+    });
     const {client, env} = await setupTwoTabs();
     const peerAccess = activeJwt();
 
     const first = client.getAccessToken();
     const second = client.isAuthenticated();
     await nextTimerTick();
+    expect(waitForTokenBroadcast).toHaveBeenCalledTimes(1);
     dispatchTabSyncMessage(env, {
       type: 'tokens_updated',
       tokens: {accessToken: peerAccess}
