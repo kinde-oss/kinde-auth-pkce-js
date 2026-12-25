@@ -1,5 +1,4 @@
 jest.mock('./utils/index', () => ({
-  setupChallenge: jest.fn(),
   isJWTActive: jest.fn(),
   getClaim: jest.fn(),
   getClaimValue: jest.fn(),
